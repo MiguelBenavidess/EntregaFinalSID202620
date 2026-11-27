@@ -1,0 +1,259 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Contrato de datos de la capa ORO · OceanWatch Analytics
+#
+# Fuente única de verdad:
+#   - 00_setup crea las tablas de oro A PARTIR de este archivo (columnas, tipos,
+#     nulabilidad, comentarios, CLUSTER BY, restricciones CHECK y etiquetas).
+#   - 05_validar_contrato verifica en cada corrida del Job que las tablas reales
+#     cumplen el contrato (esquema, restricciones, llave única, frescura). Si no
+#     cumplen, la tarea falla y el tablero/ML no se alimentan con datos rotos.
+#
+# Cambios: versionado semántico. Agregar una columna opcional = MINOR.
+# Quitar/renombrar/cambiar tipo = MAJOR (avisar a los consumidores).
+# ─────────────────────────────────────────────────────────────────────────────
+contrato: oceanwatch-gold
+version: 1.0.0
+dominio: trafico-maritimo
+dueno: ow_ingenieros_datos
+contacto: equipo OceanWatch (Santiago Palacios, Jesús Ospino, Miguel Benavides)
+fuente: NOAA Marine Cadastre AIS (https://hub.marinecadastre.gov/pages/vesseltraffic) + World Port Index (Pub 150)
+linaje: bronze.ais_posiciones_raw -> silver.ais_posiciones (compuertas de calidad) -> gold.*
+sla:
+  frescura: "Cada día D queda publicado al terminar el Job diario (programado 06:00 America/Bogota)."
+  completitud: "Solo registros que pasaron TODAS las compuertas críticas de plata."
+consumidores:
+  - ow_analistas (tablero OceanWatch)
+  - ow_cientificos_datos (modelo de arribos)
+  - ow_consumidores (autoridades portuarias / navieras, solo lectura)
+convenciones:
+  nombres: snake_case en español
+  tiempos: UTC
+  distancias: km
+  velocidades: nudos
+  h3: enteros BIGINT (h3_longlatash3); h3_id es la versión texto
+
+tablas:
+
+  # ───────────────────────────── dimensiones ─────────────────────────────
+  - nombre: dim_tipo_buque
+    descripcion: Catálogo de códigos VesselType del estándar AIS (ITU-R M.1371) agrupado en categorías de negocio.
+    grano: un código AIS
+    llave: [codigo]
+    cluster_by: []
+    columnas:
+      - {nombre: codigo, tipo: INT, nulo: false, descripcion: "Código VesselType AIS (0-99)."}
+      - {nombre: categoria, tipo: STRING, nulo: false, descripcion: "Categoría de negocio (Carga, Tanquero, Pasajeros, Pesca, Remolque, Recreo, Servicio, Alta velocidad, Militar/Autoridad, Otro, No disponible)."}
+      - {nombre: descripcion, tipo: STRING, nulo: true, descripcion: "Descripción del código según el estándar."}
+    restricciones:
+      - {nombre: codigo_rango, check: "codigo BETWEEN 0 AND 99"}
+
+  - nombre: dim_puertos
+    descripcion: Puertos del World Port Index (NGA Pub 150) con su celda H3 res 8.
+    grano: un puerto
+    llave: [puerto_id]
+    cluster_by: []
+    columnas:
+      - {nombre: puerto_id, tipo: INT, nulo: false, descripcion: "Número World Port Index × 10 (9510.1 -> 95101), para conservar los subpuertos con decimal."}
+      - {nombre: puerto, tipo: STRING, nulo: false, descripcion: "Main Port Name."}
+      - {nombre: pais, tipo: STRING, nulo: true, descripcion: "País (Country Code del WPI)."}
+      - {nombre: unlocode, tipo: STRING, nulo: true, descripcion: "Código UN/LOCODE."}
+      - {nombre: tamano, tipo: STRING, nulo: true, descripcion: "Harbor Size del WPI (Very Small..Large)."}
+      - {nombre: lat, tipo: DOUBLE, nulo: false, descripcion: "Latitud del puerto (grados)."}
+      - {nombre: lon, tipo: DOUBLE, nulo: false, descripcion: "Longitud del puerto (grados)."}
+      - {nombre: h3_r8, tipo: BIGINT, nulo: false, descripcion: "Celda H3 res 8 del punto del puerto."}
+    restricciones:
+      - {nombre: lat_rango, check: "lat BETWEEN -90 AND 90"}
+      - {nombre: lon_rango, check: "lon BETWEEN -180 AND 180"}
+
+  - nombre: dim_buques
+    descripcion: Atributos estáticos de cada buque (último valor no nulo observado en plata). SCD tipo 1.
+    grano: un MMSI
+    llave: [mmsi]
+    cluster_by: [mmsi]
+    columnas:
+      - {nombre: mmsi, tipo: BIGINT, nulo: false, descripcion: "Identificador AIS del buque (9 dígitos, MID 2xx-7xx)."}
+      - {nombre: nombre, tipo: STRING, nulo: true, descripcion: "VesselName más reciente no nulo."}
+      - {nombre: imo, tipo: STRING, nulo: true, descripcion: "Número IMO (IMO + 7 dígitos) si es válido."}
+      - {nombre: call_sign, tipo: STRING, nulo: true, descripcion: "Distintivo de llamada."}
+      - {nombre: vessel_type, tipo: INT, nulo: true, descripcion: "Código VesselType AIS."}
+      - {nombre: categoria, tipo: STRING, nulo: false, descripcion: "Categoría de negocio (dim_tipo_buque); 'No disponible' si no hay código."}
+      - {nombre: eslora_m, tipo: INT, nulo: true, descripcion: "Length reportado (m)."}
+      - {nombre: manga_m, tipo: INT, nulo: true, descripcion: "Width reportado (m)."}
+      - {nombre: calado_m, tipo: DOUBLE, nulo: true, descripcion: "Draft reportado (m)."}
+      - {nombre: clase_transceptor, tipo: STRING, nulo: true, descripcion: "Clase del transceptor AIS (A/B)."}
+      - {nombre: primera_fecha, tipo: DATE, nulo: false, descripcion: "Primer día en que se vio el buque."}
+      - {nombre: ultima_fecha, tipo: DATE, nulo: false, descripcion: "Último día en que se vio el buque."}
+      - {nombre: actualizado_ts, tipo: TIMESTAMP, nulo: false, descripcion: "Instante de la última actualización."}
+    restricciones:
+      - {nombre: fechas_orden, check: "ultima_fecha >= primera_fecha"}
+
+  # ───────────────────────────── hechos ─────────────────────────────
+  - nombre: trayectorias_diarias
+    descripcion: Trayectoria diaria de cada buque. Distancia por haversine entre posiciones consecutivas, excluyendo saltos de GPS (velocidad implícita > 60 kn).
+    grano: un buque por día
+    llave: [fecha, mmsi]
+    cluster_by: [fecha, mmsi]
+    columna_fecha: fecha
+    columnas:
+      - {nombre: fecha, tipo: DATE, nulo: false, descripcion: "Día UTC."}
+      - {nombre: mmsi, tipo: BIGINT, nulo: false, descripcion: "Identificador AIS del buque."}
+      - {nombre: nombre, tipo: STRING, nulo: true, descripcion: "Nombre del buque (dim_buques)."}
+      - {nombre: categoria, tipo: STRING, nulo: false, descripcion: "Categoría del buque."}
+      - {nombre: n_posiciones, tipo: BIGINT, nulo: false, descripcion: "Posiciones válidas del día."}
+      - {nombre: primera_ts, tipo: TIMESTAMP, nulo: false, descripcion: "Primera posición del día."}
+      - {nombre: ultima_ts, tipo: TIMESTAMP, nulo: false, descripcion: "Última posición del día."}
+      - {nombre: lat_inicio, tipo: DOUBLE, nulo: false, descripcion: "Latitud de la primera posición."}
+      - {nombre: lon_inicio, tipo: DOUBLE, nulo: false, descripcion: "Longitud de la primera posición."}
+      - {nombre: lat_fin, tipo: DOUBLE, nulo: false, descripcion: "Latitud de la última posición."}
+      - {nombre: lon_fin, tipo: DOUBLE, nulo: false, descripcion: "Longitud de la última posición."}
+      - {nombre: distancia_km, tipo: DOUBLE, nulo: false, descripcion: "Distancia recorrida (km), sin saltos."}
+      - {nombre: sog_media, tipo: DOUBLE, nulo: true, descripcion: "Velocidad media sobre el fondo (kn)."}
+      - {nombre: sog_max, tipo: DOUBLE, nulo: true, descripcion: "Velocidad máxima reportada (kn)."}
+      - {nombre: horas_activo, tipo: DOUBLE, nulo: false, descripcion: "Horas entre la primera y la última posición."}
+      - {nombre: max_brecha_h, tipo: DOUBLE, nulo: true, descripcion: "Mayor silencio entre dos posiciones (h)."}
+      - {nombre: n_saltos, tipo: INT, nulo: false, descripcion: "Segmentos descartados por velocidad implícita imposible."}
+      - {nombre: n_celdas_h3, tipo: BIGINT, nulo: false, descripcion: "Celdas H3 res 7 distintas visitadas."}
+      - {nombre: ruta, tipo: "ARRAY<STRUCT<ts: TIMESTAMP, lat: DOUBLE, lon: DOUBLE>>", nulo: true, descripcion: "Ruta muestreada (una posición cada 10 min) ordenada por tiempo."}
+      - {nombre: procesado_ts, tipo: TIMESTAMP, nulo: false, descripcion: "Instante de proceso."}
+    restricciones:
+      - {nombre: distancia_no_negativa, check: "distancia_km >= 0"}
+      - {nombre: posiciones_positivas, check: "n_posiciones > 0"}
+      - {nombre: tiempos_orden, check: "ultima_ts >= primera_ts"}
+
+  - nombre: visitas_puerto
+    descripcion: Visitas (escalas) de buques a puertos. Una visita es una secuencia de posiciones dentro del radio del puerto sin silencios mayores a 6 h.
+    grano: una visita (buque, puerto, llegada)
+    llave: [mmsi, puerto_id, llegada_ts]
+    cluster_by: [fecha_llegada, puerto_id]
+    columna_fecha: fecha_llegada
+    columnas:
+      - {nombre: fecha_llegada, tipo: DATE, nulo: false, descripcion: "Día UTC de la llegada."}
+      - {nombre: mmsi, tipo: BIGINT, nulo: false, descripcion: "Buque."}
+      - {nombre: nombre, tipo: STRING, nulo: true, descripcion: "Nombre del buque."}
+      - {nombre: categoria, tipo: STRING, nulo: false, descripcion: "Categoría del buque."}
+      - {nombre: puerto_id, tipo: INT, nulo: false, descripcion: "Puerto (dim_puertos)."}
+      - {nombre: puerto, tipo: STRING, nulo: false, descripcion: "Nombre del puerto."}
+      - {nombre: pais, tipo: STRING, nulo: true, descripcion: "País del puerto."}
+      - {nombre: llegada_ts, tipo: TIMESTAMP, nulo: false, descripcion: "Primera posición dentro del puerto."}
+      - {nombre: salida_ts, tipo: TIMESTAMP, nulo: false, descripcion: "Última posición dentro del puerto observada ese día."}
+      - {nombre: estancia_h, tipo: DOUBLE, nulo: false, descripcion: "Horas entre llegada y salida observada."}
+      - {nombre: n_posiciones, tipo: BIGINT, nulo: false, descripcion: "Posiciones dentro del puerto."}
+      - {nombre: sog_media, tipo: DOUBLE, nulo: true, descripcion: "Velocidad media dentro del puerto (kn)."}
+      - {nombre: pct_amarrado, tipo: DOUBLE, nulo: false, descripcion: "Fracción de posiciones con Status 1 (fondeado) o 5 (amarrado)."}
+      - {nombre: abierta, tipo: BOOLEAN, nulo: false, descripcion: "True si el buque seguía en puerto al final del día."}
+      - {nombre: procesado_ts, tipo: TIMESTAMP, nulo: false, descripcion: "Instante de proceso."}
+    restricciones:
+      - {nombre: salida_despues_llegada, check: "salida_ts >= llegada_ts"}
+      - {nombre: pct_amarrado_rango, check: "pct_amarrado BETWEEN 0 AND 1"}
+
+  - nombre: arribos_diarios_puerto
+    descripcion: Arribos por puerto y día (agregado de visitas_puerto). Alimenta el ranking de puertos y el modelo de pronóstico.
+    grano: un puerto por día
+    llave: [fecha, puerto_id]
+    cluster_by: [fecha, puerto_id]
+    columna_fecha: fecha
+    columnas:
+      - {nombre: fecha, tipo: DATE, nulo: false, descripcion: "Día UTC."}
+      - {nombre: puerto_id, tipo: INT, nulo: false, descripcion: "Puerto."}
+      - {nombre: puerto, tipo: STRING, nulo: false, descripcion: "Nombre del puerto."}
+      - {nombre: pais, tipo: STRING, nulo: true, descripcion: "País."}
+      - {nombre: lat, tipo: DOUBLE, nulo: false, descripcion: "Latitud del puerto."}
+      - {nombre: lon, tipo: DOUBLE, nulo: false, descripcion: "Longitud del puerto."}
+      - {nombre: n_arribos, tipo: BIGINT, nulo: false, descripcion: "Visitas que iniciaron ese día."}
+      - {nombre: n_buques, tipo: BIGINT, nulo: false, descripcion: "Buques distintos que arribaron."}
+      - {nombre: estancia_media_h, tipo: DOUBLE, nulo: true, descripcion: "Estancia media observada (h)."}
+      - {nombre: n_carga, tipo: BIGINT, nulo: false, descripcion: "Arribos de buques de carga."}
+      - {nombre: n_tanquero, tipo: BIGINT, nulo: false, descripcion: "Arribos de tanqueros."}
+      - {nombre: n_pasajeros, tipo: BIGINT, nulo: false, descripcion: "Arribos de buques de pasajeros."}
+      - {nombre: procesado_ts, tipo: TIMESTAMP, nulo: false, descripcion: "Instante de proceso."}
+    restricciones:
+      - {nombre: arribos_no_negativos, check: "n_arribos >= 0 AND n_buques >= 0"}
+      - {nombre: buques_menor_arribos, check: "n_buques <= n_arribos"}
+
+  - nombre: buques_en_puerto
+    descripcion: Foto al cierre de cada día de los buques cuya última posición está dentro de un puerto.
+    grano: un buque por día
+    llave: [fecha, mmsi]
+    cluster_by: [fecha, puerto_id]
+    columna_fecha: fecha
+    columnas:
+      - {nombre: fecha, tipo: DATE, nulo: false, descripcion: "Día UTC de la foto (cierre del día)."}
+      - {nombre: mmsi, tipo: BIGINT, nulo: false, descripcion: "Buque."}
+      - {nombre: nombre, tipo: STRING, nulo: true, descripcion: "Nombre del buque."}
+      - {nombre: categoria, tipo: STRING, nulo: false, descripcion: "Categoría del buque."}
+      - {nombre: puerto_id, tipo: INT, nulo: false, descripcion: "Puerto donde está."}
+      - {nombre: puerto, tipo: STRING, nulo: false, descripcion: "Nombre del puerto."}
+      - {nombre: pais, tipo: STRING, nulo: true, descripcion: "País."}
+      - {nombre: desde_ts, tipo: TIMESTAMP, nulo: false, descripcion: "Desde cuándo está en el puerto (se arrastra del día anterior)."}
+      - {nombre: ultima_ts, tipo: TIMESTAMP, nulo: false, descripcion: "Última posición del día."}
+      - {nombre: horas_en_puerto, tipo: DOUBLE, nulo: false, descripcion: "Horas entre desde_ts y ultima_ts."}
+      - {nombre: lat, tipo: DOUBLE, nulo: false, descripcion: "Latitud de la última posición."}
+      - {nombre: lon, tipo: DOUBLE, nulo: false, descripcion: "Longitud de la última posición."}
+      - {nombre: procesado_ts, tipo: TIMESTAMP, nulo: false, descripcion: "Instante de proceso."}
+    restricciones:
+      - {nombre: horas_no_negativas, check: "horas_en_puerto >= 0"}
+
+  - nombre: trafico_celda_hora
+    descripcion: Matriz de tráfico por celda H3 res 7 y hora. Base del mapa de intensidad.
+    grano: una celda H3 res 7 por día y hora
+    llave: [fecha, hora, h3_r7]
+    cluster_by: [fecha, h3_r7]
+    columna_fecha: fecha
+    columnas:
+      - {nombre: fecha, tipo: DATE, nulo: false, descripcion: "Día UTC."}
+      - {nombre: hora, tipo: INT, nulo: false, descripcion: "Hora UTC (0-23)."}
+      - {nombre: h3_r7, tipo: BIGINT, nulo: false, descripcion: "Celda H3 res 7."}
+      - {nombre: h3_id, tipo: STRING, nulo: false, descripcion: "Celda H3 en texto (para mapas)."}
+      - {nombre: lat, tipo: DOUBLE, nulo: false, descripcion: "Latitud del centro de la celda."}
+      - {nombre: lon, tipo: DOUBLE, nulo: false, descripcion: "Longitud del centro de la celda."}
+      - {nombre: n_posiciones, tipo: BIGINT, nulo: false, descripcion: "Posiciones válidas."}
+      - {nombre: n_buques, tipo: BIGINT, nulo: false, descripcion: "Buques distintos."}
+      - {nombre: sog_media, tipo: DOUBLE, nulo: true, descripcion: "Velocidad media (kn)."}
+      - {nombre: n_buques_carga, tipo: BIGINT, nulo: false, descripcion: "Buques de carga distintos."}
+      - {nombre: n_buques_tanquero, tipo: BIGINT, nulo: false, descripcion: "Tanqueros distintos."}
+      - {nombre: n_buques_pasajeros, tipo: BIGINT, nulo: false, descripcion: "Buques de pasajeros distintos."}
+      - {nombre: n_buques_pesca, tipo: BIGINT, nulo: false, descripcion: "Pesqueros distintos."}
+      - {nombre: procesado_ts, tipo: TIMESTAMP, nulo: false, descripcion: "Instante de proceso."}
+    restricciones:
+      - {nombre: hora_rango, check: "hora BETWEEN 0 AND 23"}
+      - {nombre: conteos_positivos, check: "n_posiciones > 0 AND n_buques > 0"}
+
+  - nombre: anomalias_dia
+    descripcion: Anomalías de comportamiento detectadas sobre datos que SÍ pasaron las compuertas (saltos de posición, apagones AIS, velocidades excesivas para la categoría).
+    grano: una anomalía (buque, tipo, instante)
+    llave: [fecha, mmsi, tipo_anomalia, ts]
+    cluster_by: [fecha, tipo_anomalia]
+    columna_fecha: fecha
+    columnas:
+      - {nombre: fecha, tipo: DATE, nulo: false, descripcion: "Día UTC."}
+      - {nombre: mmsi, tipo: BIGINT, nulo: false, descripcion: "Buque."}
+      - {nombre: nombre, tipo: STRING, nulo: true, descripcion: "Nombre del buque."}
+      - {nombre: categoria, tipo: STRING, nulo: false, descripcion: "Categoría del buque."}
+      - {nombre: tipo_anomalia, tipo: STRING, nulo: false, descripcion: "salto_posicion | apagon_ais | velocidad_excesiva."}
+      - {nombre: severidad, tipo: STRING, nulo: false, descripcion: "alta | media."}
+      - {nombre: ts, tipo: TIMESTAMP, nulo: false, descripcion: "Instante de la anomalía."}
+      - {nombre: lat, tipo: DOUBLE, nulo: false, descripcion: "Latitud."}
+      - {nombre: lon, tipo: DOUBLE, nulo: false, descripcion: "Longitud."}
+      - {nombre: valor, tipo: DOUBLE, nulo: true, descripcion: "Magnitud (kn de velocidad implícita/reportada u horas de silencio)."}
+      - {nombre: detalle, tipo: STRING, nulo: true, descripcion: "Explicación legible."}
+      - {nombre: procesado_ts, tipo: TIMESTAMP, nulo: false, descripcion: "Instante de proceso."}
+    restricciones:
+      - {nombre: tipo_valido, check: "tipo_anomalia IN ('salto_posicion', 'apagon_ais', 'velocidad_excesiva')"}
+      - {nombre: severidad_valida, check: "severidad IN ('alta', 'media')"}
+
+  - nombre: pronostico_arribos
+    descripcion: Pronóstico de arribos para D+1 por puerto, generado por el modelo registrado en Unity Catalog (alias champion).
+    grano: un puerto por fecha pronosticada
+    llave: [fecha_pronostico, puerto_id]
+    cluster_by: [fecha_pronostico, puerto_id]
+    columna_fecha: fecha_pronostico
+    columnas:
+      - {nombre: fecha_pronostico, tipo: DATE, nulo: false, descripcion: "Día pronosticado."}
+      - {nombre: puerto_id, tipo: INT, nulo: false, descripcion: "Puerto."}
+      - {nombre: puerto, tipo: STRING, nulo: false, descripcion: "Nombre del puerto."}
+      - {nombre: n_arribos_pred, tipo: DOUBLE, nulo: false, descripcion: "Arribos pronosticados."}
+      - {nombre: modelo, tipo: STRING, nulo: false, descripcion: "Nombre del modelo en UC."}
+      - {nombre: version_modelo, tipo: STRING, nulo: false, descripcion: "Versión del modelo usada."}
+      - {nombre: generado_ts, tipo: TIMESTAMP, nulo: false, descripcion: "Instante de inferencia."}
+    restricciones:
+      - {nombre: pred_no_negativa, check: "n_arribos_pred >= 0"}
