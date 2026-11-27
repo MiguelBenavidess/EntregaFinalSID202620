@@ -28,8 +28,9 @@ bronce → plata → oro con calidad como compuerta, orquestación, gobernanza, 
 - `09_delta_sharing_proveedor` y `10_delta_sharing_consumidor_free`: bono, no ejecutado (ver abajo).
 
 
-##Evidencias
-A continuación se muestran algunas imagenes como evidencia de partes del proyecto que no estan directamente en los archivos adjuntos. 
+## Evidencias
+
+A continuación se muestran algunas imágenes como evidencia de partes del proyecto que no están directamente en los archivos adjuntos. 
 
 -  Job con sus Runs anteriores y el grafo con las tasks
   ![Job](/media/Pipeline.jpg)
