@@ -65,4 +65,4 @@ A continuación se muestran algunas imágenes como evidencia de partes del proye
 
 Los notebooks `09` (proveedor, Open Sharing por token) y `10` (consumidor en Free Edition) quedaron listos, pero
 no se pudieron correr: publicar un share exige los privilegios `CREATE SHARE` y `CREATE RECIPIENT` sobre el
-metastore del workspace institucional, y no los tenemos. Por eso no reclamamos el bono.
+metastore del workspace institucional, se solicitaron y no hubo respuesta. Queda la implementación la lista como el desarrollo del bono entendiendo las limitaciones.
