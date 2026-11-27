@@ -35,12 +35,12 @@ A continuación se muestran algunas imagenes como evidencia de partes del proyec
   ![Job](/media/Pipeline.jpg)
   ![Tasks1](/media/Pipeline_Tasks1.jpg)
   ![Tasks2](/media/Pipeline_Tasks2.jpg)
--  Dashboard
+-  Dashboard  Además, se adjunta el link de la publicación del dashboard. [Dashboard OceanWatch Equipo7](https://dbc-b38f0852-ecf9.cloud.databricks.com/dashboardsv3/01f1e930a4ef1828a3ca183d9738dfa2/published?o=7474646467813584)
   ![Dashboard_Puertos](/media/Dashboard_Puertos.jpg)
   ![Dashboard_Trafico](/media/Dashboard_Trafico.jpg)
 -  Lineage de una tabla; Trayectorias
   ![Lineaje](/media/Trayectorias_Lineaje.jpg)
--  Modelo de ML. Además, se adjunta el link de la publicación del dashboard. [Dashboard OceanWatch Equipo7](https://dbc-b38f0852-ecf9.cloud.databricks.com/dashboardsv3/01f1e930a4ef1828a3ca183d9738dfa2/published?o=7474646467813584)
+-  Modelo de ML.
   ![ML](/media/Modelo.jpg)
 
 
