@@ -1,0 +1,93 @@
+resources:
+  jobs:
+    oceanwatch_pipeline_diario:
+      name: oceanwatch-pipeline-diario
+      schedule:
+        quartz_cron_expression: 49 0 4 * * ?
+        timezone_id: America/Bogota
+        pause_status: UNPAUSED
+      tasks:
+        - task_key: landing
+          notebook_task:
+            notebook_path: /Workspace/Users/jm.ospino@uniandes.edu.co/Proyecto
+              final/01_landing
+            source: WORKSPACE
+          existing_cluster_id: 1114-011113-mijntogg
+        - task_key: bronze
+          depends_on:
+            - task_key: landing
+          notebook_task:
+            notebook_path: /Workspace/Users/jm.ospino@uniandes.edu.co/Proyecto
+              final/02_bronze_stream
+            source: WORKSPACE
+          existing_cluster_id: 1114-011113-mijntogg
+        - task_key: silver
+          depends_on:
+            - task_key: bronze
+          notebook_task:
+            notebook_path: /Workspace/Users/jm.ospino@uniandes.edu.co/Proyecto
+              final/03_silver_stream
+            base_parameters:
+              simular_fallo_lote: "-1"
+              optimizar: "true"
+            source: WORKSPACE
+          existing_cluster_id: 1114-011113-mijntogg
+        - task_key: gold
+          depends_on:
+            - task_key: silver
+          notebook_task:
+            notebook_path: /Workspace/Users/jm.ospino@uniandes.edu.co/Proyecto final/04_gold
+            base_parameters:
+              fecha_proceso: "{{tasks.landing.values.fechas}}"
+            source: WORKSPACE
+          existing_cluster_id: 1114-011113-mijntogg
+        - task_key: validar_contrato
+          depends_on:
+            - task_key: gold
+          notebook_task:
+            notebook_path: /Workspace/Users/jm.ospino@uniandes.edu.co/Proyecto
+              final/05_validar_contrato
+            base_parameters:
+              fecha_proceso: "{{tasks.landing.values.fechas}}"
+            source: WORKSPACE
+          existing_cluster_id: 1114-011113-mijntogg
+        - task_key: reentrenar
+          depends_on:
+            - task_key: validar_contrato
+          condition_task:
+            op: EQUAL_TO
+            left: "{{job.parameters.reentrenar}}"
+            right: "true"
+        - task_key: ml_entrenar
+          depends_on:
+            - task_key: reentrenar
+              outcome: "true"
+          notebook_task:
+            notebook_path: /Workspace/Users/jm.ospino@uniandes.edu.co/Proyecto
+              final/07_ml_arribos
+            base_parameters:
+              modo: entrenar
+            source: WORKSPACE
+          existing_cluster_id: 1114-011113-mijntogg
+        - task_key: ml_inferir
+          depends_on:
+            - task_key: ml_entrenar
+            - task_key: validar_contrato
+          run_if: NONE_FAILED
+          notebook_task:
+            notebook_path: /Workspace/Users/jm.ospino@uniandes.edu.co/Proyecto
+              final/07_ml_arribos
+            base_parameters:
+              modo: inferir
+            source: WORKSPACE
+          existing_cluster_id: 1114-011113-mijntogg
+      queue:
+        enabled: true
+      parameters:
+        - name: equipo
+          default: equipo7
+        - name: fecha
+          default: auto
+        - name: reentrenar
+          default: "false"
+      parent_path: /Workspace/Users/jm.ospino@uniandes.edu.co
